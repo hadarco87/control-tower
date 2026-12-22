@@ -15,6 +15,8 @@ export type Card = {
   costUsd: number
   contextPercent: number
   stage: Stage | null
+  repo?: string
+  branch?: string
 }
 
 declare module 'claude-code' {

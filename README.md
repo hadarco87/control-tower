@@ -10,6 +10,9 @@ A Claude Code mod: one side panel that shows every Claude Code conversation runn
 - **Hints.** A card warns when context passes 80% (run `/compact`, or `/clear` before a new topic) and when two or more conversations are active in the same folder (give each a git worktree if they edit files).
 - **Continue button.** Send "Continue" or a short message to a conversation that is waiting for your reply, without switching to it. It uses Claude Code's own cross-session messaging.
 - **Folder routing.** A desktop conversation started with "No folder" lives in a temporary folder that is deleted with it. The mod tells Claude to move real project work to its project folder, or to create `~/Projects/<name>` with a short `CLAUDE.md`, by itself. One-off questions stay where they are.
+- **First-run folder setup.** The first time the panel opens it offers to set up project folders. Claude reads the first message of your last 30 conversations, proposes folders for your main topics, and you choose: use them, use them and add your own, name only your own, or keep everything as it is. New conversations are then routed into those folders. Run it again any time with `/tower setup`.
+- **Build guard.** When two conversations work in the same git repository and one runs a build or a push (`docker build`, `docker push`, `git push`, `make image` and similar) within 10 minutes of the other, the second one is stopped and Claude asks you: wait, combine the work and build once, or run anyway (`/tower allow`).
+- **Open button.** Each card can ask Claude to open that conversation in the app. It uses one short turn in the conversation where you press it.
 - **Organize button.** Claude looks at all conversations that have no project folder, proposes which project each belongs to, and moves them after your yes.
 
 ## Install
@@ -36,6 +39,9 @@ Answer `y` to add the marketplace, then pick the **user** scope so it works in e
 |---|---|
 | `/tower` | Open the panel |
 | `/tower organize` | Same as the Organize button |
+| `/tower setup` | Scan recent conversations and propose project folders |
+| `/tower allow` | Allow the next build or push in this conversation for 5 minutes |
+| `/tower guard on` / `off` | The build guard (on by default) |
 | `/tower auto on` / `off` | Open the panel by itself in every new conversation |
 | `/tower routing on` / `off` | Folder routing for "No folder" conversations (on by default) |
 | `/tower lang en` / `he` | Panel language: English or Hebrew |
@@ -44,7 +50,9 @@ Answer `y` to add the marketplace, then pick the **user** scope so it works in e
 ## Good to know
 
 - **Trust.** A mod is code that runs on your computer with your permissions. It is not sandboxed. Read `hooks/register.tsx` before you install; it is one file.
-- **What it stores.** One small status file per conversation and a settings file, all in `~/.control-tower/` on your computer. It holds each conversation's folder, the first line of its first message, and its status. Nothing is sent anywhere.
+- **What it stores.** One small status file per conversation, a settings file, your project folder list, and the last build per repository, all in `~/.control-tower/` on your computer. It holds each conversation's folder, the first line of its first message, and its status. Nothing is sent anywhere.
+- **What setup reads.** The first message and folder of up to 30 recent conversations, from `~/.claude/projects` on your computer. They go into the conversation where you pressed the button, and nowhere else. Closed conversations are not moved; they stay in history.
+- **The build guard is a seat belt, not a merge tool.** It stops the second build. Combining the work is done by Claude in the conversation, with you approving. It works best when each conversation has its own branch or git worktree.
 - **Moves need your approval.** When a conversation moves to a new folder, Claude Code asks you once. A message from another conversation never counts as your approval, so after Organize each conversation asks you in its own window.
 - **Routing is guidance.** It is an instruction to Claude, not an enforced rule, so it can occasionally pick wrong or not move.
 - **"Take me there"** shows which conversation is waiting; a mod cannot switch windows for you.
