@@ -1,0 +1,68 @@
+# Control Tower
+
+A Claude Code mod: one side panel that shows every Claude Code conversation running on your computer, and keeps each conversation in the right project folder.
+
+## What you get
+
+- **A live board.** Type `/tower`. Each conversation is a card showing what Claude is doing, whether it is waiting for your approval or your reply (and for how long), and whether it is done.
+- **Project step.** If the project folder has a `PLAN.md`, `TODO.md` or `SPEC.md` with checkboxes, the card shows "Step 3 of 7".
+- **Cost and context.** Each card shows an estimated cost at API prices and how full the conversation's context is. `/usage` remains the official number.
+- **Hints.** A card warns when context passes 80% (run `/compact`, or `/clear` before a new topic) and when two or more conversations are active in the same folder (give each a git worktree if they edit files).
+- **Continue button.** Send "Continue" or a short message to a conversation that is waiting for your reply, without switching to it. It uses Claude Code's own cross-session messaging.
+- **Folder routing.** A desktop conversation started with "No folder" lives in a temporary folder that is deleted with it. The mod tells Claude to move real project work to its project folder, or to create `~/Projects/<name>` with a short `CLAUDE.md`, by itself. One-off questions stay where they are.
+- **Organize button.** Claude looks at all conversations that have no project folder, proposes which project each belongs to, and moves them after your yes.
+
+## Install
+
+At the prompt of a Claude Code terminal session:
+
+```
+/plugin install control-tower --marketplace hadarco87/control-tower
+```
+
+From a shell:
+
+```
+claude plugin install control-tower --marketplace hadarco87/control-tower
+```
+
+In the desktop app, where `/plugin` does not run: click **+** next to the prompt box, then **Plugins**, **Add marketplace** with `hadarco87/control-tower`, then **Add plugin**.
+
+Answer `y` to add the marketplace, then pick the **user** scope so it works in every project. Open a new conversation and type `/tower`.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `/tower` | Open the panel |
+| `/tower organize` | Same as the Organize button |
+| `/tower auto on` / `off` | Open the panel by itself in every new conversation |
+| `/tower routing on` / `off` | Folder routing for "No folder" conversations (on by default) |
+| `/tower lang en` / `he` | Panel language: English or Hebrew |
+| `/tower rate 3.7 ₪` | Show costs in your currency: units per US dollar, then the symbol |
+
+## Good to know
+
+- **Trust.** A mod is code that runs on your computer with your permissions. It is not sandboxed. Read `hooks/register.tsx` before you install; it is one file.
+- **What it stores.** One small status file per conversation and a settings file, all in `~/.control-tower/` on your computer. It holds each conversation's folder, the first line of its first message, and its status. Nothing is sent anywhere.
+- **Moves need your approval.** When a conversation moves to a new folder, Claude Code asks you once. A message from another conversation never counts as your approval, so after Organize each conversation asks you in its own window.
+- **Routing is guidance.** It is an instruction to Claude, not an enforced rule, so it can occasionally pick wrong or not move.
+- **"Take me there"** shows which conversation is waiting; a mod cannot switch windows for you.
+- **Where it runs.** Claude Code desktop app (Code tab), terminal and VS Code, on a recent version. Not in WSL sessions, SSH sessions, regular chat or cloud sessions.
+- **Usage.** Each message the panel sends to another conversation starts a turn there, which counts toward your usage.
+
+## Remove
+
+```
+claude plugin uninstall control-tower
+```
+
+Then delete the `~/.control-tower` folder.
+
+## Credit
+
+The idea of a control tower panel for Claude Code comes from a guide by idantech.ai. This mod is an independent implementation.
+
+## License
+
+MIT

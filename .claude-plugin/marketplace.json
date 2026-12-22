@@ -1,0 +1,5 @@
+{
+  "name": "control-tower",
+  "owner": { "name": "Hadar Cohen" },
+  "plugins": [{ "name": "control-tower", "source": "./" }]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "control-tower",
+  "version": "0.2.0",
+  "description": "Control Tower: a side panel showing every Claude Code conversation on this computer, with folder routing for loose conversations",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Hadar Cohen"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,24 @@
+export type Status = 'approval' | 'reply' | 'stuck' | 'working' | 'done' | 'idle'
+
+export type Stage = { done: number; total: number; current: string; file: string }
+
+export type Card = {
+  id: string
+  project: string
+  folder: string
+  title: string
+  status: Status
+  activity: string
+  waitingSince: number
+  startedAt: number
+  updatedAt: number
+  costUsd: number
+  contextPercent: number
+  stage: Stage | null
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'control-tower': { cards: Shaped<Card[]> }
+  }
+}
