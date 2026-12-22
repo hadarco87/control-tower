@@ -21,8 +21,29 @@ export type Card = {
   appId?: string
 }
 
+export type FolderRow = {
+  path: string
+  /** Conversations Claude Code keeps for the folder. */
+  count: number
+  usedAt: number
+  isThere: boolean
+  hasGuide: boolean
+}
+
+export type FolderState = {
+  home: string
+  /** Conversations that ran in a temporary folder. */
+  loose: number
+  rows: FolderRow[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
-    'control-tower': { cards: Shaped<Card[]>; writing: Shaped<string>; selected: Shaped<string> }
+    'control-tower': {
+      cards: Shaped<Card[]>
+      writing: Shaped<string>
+      selected: Shaped<string>
+      folders: Shaped<FolderState | null>
+    }
   }
 }

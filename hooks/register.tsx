@@ -1,8 +1,8 @@
-// control-tower 0.5.0
+// control-tower 0.6.0
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Card, Stage, Status } from '../types'
+import type { Card, Stage, Status, FolderRow, FolderState } from '../types'
 
 type Dollar = EngineInterface
 
@@ -37,6 +37,12 @@ const writing = atom({ plugin: 'control-tower', key: 'writing' } as const, '', {
 const selected = atom({ plugin: 'control-tower', key: 'selected' } as const, '', {
   shape: 'selected-1',
 })
+// The folder state the setup card shows; null while it is hidden.
+const folders = atom({ plugin: 'control-tower', key: 'folders' } as const, null, {
+  shape: 'folders-1',
+})
+// Rows of the folder state drawn; the rest are counted in one line.
+const FOLDER_ROWS = 10
 // Under this many cells across, the three columns stack.
 const NARROW = 45
 
@@ -134,6 +140,15 @@ const EN = {
   setupText: `Claude reads the first message of your last ${SCAN_COUNT} conversations, proposes folders for your main topics, and you choose: use them, add your own, name your own, or keep everything as it is.`,
   setupGo: 'Set up folders',
   setupSkip: 'Keep as is',
+  foldersShow: 'Show current folder state',
+  foldersHide: 'Hide folder state',
+  foldersSum: (f: number, n: number, loose: number) =>
+    `${f} folders with ${n} conversations · ${loose} conversations with no project folder`,
+  foldersMore: (n: number) => `and ${n} more folders`,
+  folderChats: (n: number) => (n === 1 ? '1 conversation' : `${n} conversations`),
+  folderUsed: (days: number) => (days <= 0 ? 'used today' : days === 1 ? 'used yesterday' : `used ${days} days ago`),
+  folderGuide: (has: boolean): string => (has ? 'has CLAUDE.md' : 'no CLAUDE.md'),
+  folderGone: 'the folder no longer exists',
   setupSkipped: 'Kept as it is. Type /tower setup any time.',
   setupNone: 'No past conversations found to look at.',
   go: 'Continue',
@@ -228,6 +243,14 @@ const HE: typeof EN = {
   setupText: `Claude קורא את ההודעה הראשונה של ${SCAN_COUNT} השיחות האחרונות, מציע תיקיות לנושאים המרכזיים, ואתם בוחרים: לקבל, להוסיף משלכם, לקבוע משלכם, או להשאיר הכול כמו שהוא.`,
   setupGo: 'הקם תיקיות',
   setupSkip: 'השאר כמו שזה',
+  foldersShow: 'הצג מצב תיקיות נוכחי',
+  foldersHide: 'הסתר מצב תיקיות',
+  foldersSum: (f, n, loose) => `${f} תיקיות עם ${n} שיחות · ${loose} שיחות בלי תיקיית פרויקט`,
+  foldersMore: n => `ועוד ${n} תיקיות`,
+  folderChats: n => (n === 1 ? 'שיחה אחת' : `${n} שיחות`),
+  folderUsed: days => (days <= 0 ? 'פעילה היום' : days === 1 ? 'פעילה אתמול' : `פעילה לפני ${days} ימים`),
+  folderGuide: has => (has ? 'יש CLAUDE.md' : 'אין CLAUDE.md'),
+  folderGone: 'התיקייה כבר לא קיימת',
   setupSkipped: 'נשאר כמו שהוא. אפשר להקליד /tower setup בכל רגע.',
   setupNone: 'לא נמצאו שיחות קודמות לקרוא.',
   go: 'תמשיך',
@@ -666,6 +689,81 @@ async function scanRecent($: Dollar): Promise<Recent[]> {
     }
   }
   return out
+}
+
+// Claude Code keeps a folder's conversations under its path with every other
+// character turned into a dash.
+const dashed = (path: string) => path.replace(/[^a-zA-Z0-9]/g, '-')
+const TEMP_DIR = /^-(private-)?(tmp|var-folders)-/
+
+// The path behind such a name. A conversation that moved here began elsewhere,
+// so the end of the file is read as well as its start.
+async function pathOf($: Dollar, dirName: string, files: { path: string; size: number }[]): Promise<string> {
+  for (const f of files.slice(0, 3)) {
+    for (const offset of new Set([0, Math.max(0, f.size - SCAN_BYTES)])) {
+      const text = await $.fs.read(f.path, { offset, length: SCAN_BYTES }).catch(() => '')
+      for (const m of text.matchAll(/"cwd":("(?:[^"\\]|\\.)*")/g)) {
+        try {
+          const cwd = JSON.parse(m[1] ?? '""') as string
+          if (dashed(cwd) === dirName) return cwd
+        } catch {
+          // cut in the middle: the next one
+        }
+      }
+    }
+  }
+  return ''
+}
+
+// Which folders hold conversations today, read from this computer alone.
+async function scanFolders($: Dollar): Promise<FolderState> {
+  const { home } = await paths($)
+  const top = `${home}/.claude/projects`
+  const found = new Map<string, FolderRow>()
+  let loose = 0
+  for (const d of await $.fs.list(top).catch(() => [])) {
+    if (d.kind !== 'dir') continue
+    const files = (await $.fs.list(`${top}/${d.name}`).catch(() => []))
+      .filter(f => f.kind === 'file' && f.name.endsWith('.jsonl') && !f.name.startsWith('agent-'))
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    if (files.length === 0) continue
+    if (d.name.includes(dashed(LOOSE_MARK)) || TEMP_DIR.test(d.name)) {
+      loose += files.length
+      continue
+    }
+    const path = await pathOf(
+      $,
+      d.name,
+      files.map(f => ({ path: `${top}/${d.name}/${f.name}`, size: f.size })),
+    )
+    // No path found: its dashed name still says which folder it is.
+    found.set(path || d.name, {
+      path: path || d.name,
+      count: files.length,
+      usedAt: files[0]?.mtimeMs ?? 0,
+      isThere: path === '' || (await $.fs.exists(path).catch(() => true)),
+      hasGuide: path !== '' && (await $.fs.exists(`${path}/CLAUDE.md`).catch(() => false)),
+    })
+  }
+  // Project folders no conversation has used yet.
+  const known = [
+    ...(await readProjects($)).folders.map(f => f.path.replace(/^~(?=\/)/, home).replace(/\/+$/, '')),
+    ...(await $.fs.list(`${home}/Projects`).catch(() => []))
+      .filter(d => d.kind === 'dir' && !d.name.startsWith('.'))
+      .map(d => `${home}/Projects/${d.name}`),
+  ]
+  for (const path of known) {
+    if (found.has(path)) continue
+    found.set(path, {
+      path,
+      count: 0,
+      usedAt: 0,
+      isThere: await $.fs.exists(path).catch(() => true),
+      hasGuide: await $.fs.exists(`${path}/CLAUDE.md`).catch(() => false),
+    })
+  }
+  const rows = [...found.values()].sort((a, b) => b.usedAt - a.usedAt || (a.path < b.path ? -1 : 1))
+  return { home, loose, rows }
 }
 
 async function setup($: Dollar): Promise<string> {
@@ -1184,6 +1282,7 @@ export const register: Register = on => {
     const writingId = await read($, writing)
     const selectedId = await read($, selected)
     const isNarrow = e.props.bodyColumns < NARROW
+    const state = await read($, folders)
     const money = (usd: number) => `${c.symbol}${(usd * c.rate).toFixed(2)}`
 
     const today = new Date(now).toDateString()
@@ -1196,6 +1295,40 @@ export const register: Register = on => {
           other.status !== 'idle' &&
           (card.repo ? other.repo === card.repo : other.folder === card.folder),
       ).length
+
+    const dayOf = (at: number) => new Date(at).setHours(0, 0, 0, 0)
+    const folderState = state && (
+      <Box key="folders" flexDirection="column" gap={1}>
+        <Text weight="semibold" size="footnote" dir={dirOf} tabular>
+          {S.foldersSum(
+            state.rows.length,
+            state.rows.reduce((n, r) => n + r.count, 0),
+            state.loose,
+          )}
+        </Text>
+        {state.rows.slice(0, FOLDER_ROWS).map(r => (
+          <Box key={`folder-${r.path}`} flexDirection="column" alignItems={edge}>
+            <Text size="footnote" dir="ltr" wrap="truncate-start">
+              {r.path.startsWith(`${state.home}/`) ? `~${r.path.slice(state.home.length)}` : r.path}
+            </Text>
+            <Text dimColor size="caption" dir={dirOf} tabular>
+              {[
+                S.folderChats(r.count),
+                r.usedAt > 0 && S.folderUsed(Math.round((dayOf(now) - dayOf(r.usedAt)) / 86_400_000)),
+                r.isThere ? S.folderGuide(r.hasGuide) : S.folderGone,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </Text>
+          </Box>
+        ))}
+        {state.rows.length > FOLDER_ROWS && (
+          <Text dimColor size="caption" dir={dirOf}>
+            {S.foldersMore(state.rows.length - FOLDER_ROWS)}
+          </Text>
+        )}
+      </Box>
+    )
 
     const banner =
       c.setup === 'new' ? (
@@ -1214,7 +1347,7 @@ export const register: Register = on => {
           <Text dimColor size="footnote" dir={dirOf}>
             {S.setupText}
           </Text>
-          <Box flexDirection={row} gap={1}>
+          <Box flexDirection={row} gap={1} flexWrap="wrap" alignItems="center">
             <Button
               key="setup-go"
               label={S.setupGo}
@@ -1222,6 +1355,15 @@ export const register: Register = on => {
               onPress={async () => {
                 const answer = await setup($)
                 if (answer !== '') $.ui.toast(answer, { timeoutMs: 6000 })
+              }}
+            />
+            <Button
+              key="setup-folders"
+              label={state ? S.foldersHide : S.foldersShow}
+              variant="secondary"
+              onPress={async () => {
+                const next = state ? null : await scanFolders($)
+                await update($, folders, () => next)
               }}
             />
             <Button
@@ -1234,6 +1376,7 @@ export const register: Register = on => {
               }}
             />
           </Box>
+          {folderState}
         </Box>
       ) : null
 

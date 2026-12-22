@@ -96,6 +96,8 @@ async function board(
   files: Record<string, Record<string, unknown>> = { 'other-1.json': card },
   // The test's own hooks: they go in before the first call on `$`.
   more: (seen: Seen) => void = () => undefined,
+  // Other folders on the disk: what each holds, a file by its text.
+  disk: Record<string, Record<string, string | null>> = {},
 ): Promise<Seen> {
   const written: Record<string, string> = {}
   const seen: Seen = { ran: [], prompts: [], written }
@@ -106,14 +108,29 @@ async function board(
   on('clock.every', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
   on('ui.notify', () => ({ value: { isSent: false, reason: 'disabled' } }))
-  on('fs.list', () => ({
-    value: Object.keys(files).map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: NOW, isLink: false })),
-  }))
+  on('fs.list', (_, e) => {
+    const path = (e as { path: string }).path
+    const held: [string, string | null][] = path.endsWith('/sessions')
+      ? Object.keys(files).map(name => [name, ' '])
+      : Object.entries(disk[path] ?? {})
+    return {
+      value: held.map(([name, text]) => ({
+        name,
+        kind: text === null ? ('dir' as const) : ('file' as const),
+        size: text?.length ?? 0,
+        mtimeMs: NOW,
+        isLink: false,
+      })),
+    }
+  })
   on('fs.read', (_, e) => {
     const path = String((e as { path: string }).path)
     const file = files[path.split('/').pop() ?? '']
     if (file) return { value: JSON.stringify(file) }
     if (written[path] !== undefined) return { value: written[path] }
+    const cut = path.lastIndexOf('/')
+    const text = disk[path.slice(0, cut)]?.[path.slice(cut + 1)]
+    if (typeof text === 'string') return { value: text }
     throw new Error('ENOENT')
   })
   on('fs.write', (_, e) => {
@@ -121,7 +138,11 @@ async function board(
     written[w.path] = w.text
     return { value: undefined }
   })
-  on('fs.exists', () => ({ value: false }))
+  on('fs.exists', (_, e) => {
+    const path = (e as { path: string }).path
+    const cut = path.lastIndexOf('/')
+    return { value: path in disk || disk[path.slice(0, cut)]?.[path.slice(cut + 1)] !== undefined }
+  })
   on('fs.remove', () => ({ value: undefined }))
   on('session.id', () => ({ value: 'me-1' }))
   on('session.root', () => ({ value: '/h/tower-test' }))
@@ -367,4 +388,42 @@ test('a card written by older code is shown without its tags and markdown marks'
   expect(await ui.find({ type: 'Text', text: /^shop-site$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^Your Wi-Fi is faster now\. One item is open$/ })).toBeTruthy()
   await ui.unmount()
+})
+
+// ---------- the folder state ----------
+
+test('the setup card shows the folders as they are now, and hides them again', async ($, on) => {
+  const top = '/h/.claude/projects'
+  const seen = await board($, on, CARD, null, 0, undefined, undefined, {
+    [top]: { '-h-my-shop': null, '-h-gone': null, '-h-Library-scratch-workspaces-x-scratch-1': null, '-private-tmp-t': null },
+    // Began in a temporary folder and moved to the shop: the name decides.
+    [`${top}/-h-my-shop`]: {
+      'a.jsonl': '{"cwd":"/h/scratch-workspaces/x"}\n{"cwd":"/h/my shop"}\n',
+      'b.jsonl': '{"cwd":"/h/my shop"}\n',
+      'agent-1.jsonl': '{"cwd":"/h/my shop"}\n',
+    },
+    [`${top}/-h-gone`]: { 'a.jsonl': '{"cwd":"/h/gone"}\n' },
+    [`${top}/-h-Library-scratch-workspaces-x-scratch-1`]: { 'a.jsonl': '{}', 'b.jsonl': '{}' },
+    [`${top}/-private-tmp-t`]: { 'a.jsonl': '{}' },
+    '/h/my shop': { 'CLAUDE.md': 'x' },
+    '/h/Projects': { site: null },
+  })
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const shows = async (text: RegExp) => Boolean(await ui.find({ type: 'Text', text }))
+    expect(await shows(/with no project folder/)).toBe(false)
+    await ui.press({ key: 'setup-folders' })
+    expect(await shows(/^3 folders with 3 conversations · 3 conversations with no project folder$/)).toBe(true)
+    expect(await shows(/^~\/my shop$/)).toBe(true)
+    expect(await shows(/^2 conversations · used today · has CLAUDE\.md$/)).toBe(true)
+    expect(await shows(/^1 conversation · used today · the folder no longer exists$/)).toBe(true)
+    // A project folder no conversation has used yet.
+    expect(await shows(/^~\/Projects\/site$/)).toBe(true)
+    expect(await shows(/^0 conversations · no CLAUDE\.md$/)).toBe(true)
+    await ui.press({ key: 'setup-folders' })
+    expect(await shows(/with no project folder/)).toBe(false)
+    await ui.unmount()
+  }
+  // Looking costs no turn.
+  expect(seen.prompts).toEqual([])
 })
