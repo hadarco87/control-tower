@@ -1,4 +1,4 @@
-// control-tower 0.3.0
+// control-tower 0.5.0
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
@@ -19,10 +19,26 @@ const GUARD_WINDOW_MS = 10 * 60_000
 const ALLOW_MS = 5 * 60_000
 const SCAN_COUNT = 30
 const SCAN_BYTES = 48_000
+// The desktop app's own id for a session ("local_…"), and its link to one.
+const APP_ID = /^[a-z]+_[0-9a-zA-Z-]{6,80}$/
+const APP_LINK = /^claude(-[a-z]+)*:\/\/[\w.-]+\/[\w./-]+$/
+const appLink = (appId: string) => `claude://claude.ai/epitaxy/${appId}`
+const APP_LIST = 50
+const TITLES_MS = 15_000
 
 const cards = atom({ plugin: 'control-tower', key: 'cards' } as const, [], {
   shape: 'cards-2',
 })
+// The card whose message box is open; '' for none.
+const writing = atom({ plugin: 'control-tower', key: 'writing' } as const, '', {
+  shape: 'writing-1',
+})
+// The card shown large under the board; '' for the one that waits longest.
+const selected = atom({ plugin: 'control-tower', key: 'selected' } as const, '', {
+  shape: 'selected-1',
+})
+// Under this many cells across, the three columns stack.
+const NARROW = 45
 
 type Lang = 'en' | 'he'
 type Config = {
@@ -85,7 +101,6 @@ const ICONS: Record<Status, string> = {
   done: '✅',
   idle: '💤',
 }
-const ORDER: Status[] = ['approval', 'reply', 'stuck', 'working', 'done', 'idle']
 
 // ---------- words ----------
 
@@ -107,9 +122,8 @@ const EN = {
   waitingFor: (d: string) => `waiting for you for ${d}`,
   step: (n: number, total: number) => `Step ${n} of ${total}`,
   allDone: 'All steps done 🎉',
-  noPlan: 'No plan file',
+  noFolder: 'No project folder',
   createPlan: 'Create plan',
-  apiValue: 'value at API prices',
   context: (p: number) => `${p}% context`,
   contextHint: 'Context is almost full: run /compact, or /clear before a new topic.',
   sameFolder: (n: number) =>
@@ -122,20 +136,21 @@ const EN = {
   setupSkip: 'Keep as is',
   setupSkipped: 'Kept as it is. Type /tower setup any time.',
   setupNone: 'No past conversations found to look at.',
-  running: (d: string, a: string) => `running ${d} · updated ${a}`,
   go: 'Continue',
   goText: 'Continue',
   msgPlaceholder: 'Or write a short message to this conversation…',
   send: 'Send',
   takeMe: 'Take me there',
   open: 'Open',
-  takeMeToast: (name: string, folder: string) =>
-    `The approval is waiting in "${name}", folder ${folder}`,
+  write: 'Message',
+  closeWrite: 'Close',
+  openRow: (name: string) => `Open ${name}`,
   empty: 'No conversations yet. Every new conversation shows up here by itself.',
-  statSessions: 'Conversations',
-  statWorking: 'Working',
-  statWaiting: 'Waiting for you',
-  statCost: 'Cost today',
+  colWaiting: 'Waiting for you',
+  colWorking: 'Working',
+  colDone: 'Done',
+  costToday: (m: string) => `Today ${m}`,
+  pick: 'Pick a conversation to see it here.',
   organize: 'Organize',
   organizeNone: 'Nothing to organize: no conversation is running without a project folder.',
   sent: 'Message sent.',
@@ -147,6 +162,7 @@ const EN = {
     thinking: 'Thinking…',
     working: 'Working…',
     approve: 'Waiting for you to approve an action',
+    approveWhat: (w: string) => `Approve: ${w}`,
     asked: 'Asked you a question',
     errors: (n: number) => `${n} tool errors in a row`,
     turnError: 'The turn ended with an error',
@@ -200,9 +216,8 @@ const HE: typeof EN = {
   waitingFor: d => `מחכה לך כבר ${d}`,
   step: (n, total) => `שלב ${n} מתוך ${total}`,
   allDone: 'הכול הושלם 🎉',
-  noPlan: 'אין קובץ תוכנית',
+  noFolder: 'בלי תיקיית פרויקט',
   createPlan: 'צור תוכנית',
-  apiValue: 'שווי לפי מחירון API',
   context: p => `${p}% הקשר`,
   contextHint: 'ההקשר כמעט מלא: הריצו /compact, או /clear לפני נושא חדש.',
   sameFolder: n =>
@@ -215,19 +230,21 @@ const HE: typeof EN = {
   setupSkip: 'השאר כמו שזה',
   setupSkipped: 'נשאר כמו שהוא. אפשר להקליד /tower setup בכל רגע.',
   setupNone: 'לא נמצאו שיחות קודמות לקרוא.',
-  running: (d, a) => `רצה ${d} · עודכן ${a}`,
   go: 'תמשיך',
   goText: 'תמשיך',
   msgPlaceholder: 'או כתבו הודעה קצרה לשיחה…',
   send: 'שלח',
   takeMe: 'קח אותי לשם',
   open: 'פתח',
-  takeMeToast: (name, folder) => `האישור מחכה בשיחה "${name}" בתיקייה ${folder}`,
+  write: 'הודעה',
+  closeWrite: 'סגור',
+  openRow: name => `פתח את ${name}`,
   empty: 'עדיין אין שיחות. כל שיחה חדשה תופיע כאן לבד.',
-  statSessions: 'שיחות',
-  statWorking: 'עובדות',
-  statWaiting: 'מחכות לך',
-  statCost: 'עלות היום',
+  colWaiting: 'מחכות לך',
+  colWorking: 'בעבודה',
+  colDone: 'סיימו',
+  costToday: m => `היום ${m}`,
+  pick: 'בחרו שיחה כדי לראות אותה כאן.',
   organize: 'סדר שיחות',
   organizeNone: 'אין מה לסדר: אין שיחה שרצה בלי תיקיית פרויקט.',
   sent: 'ההודעה נשלחה.',
@@ -239,6 +256,7 @@ const HE: typeof EN = {
     thinking: 'חושב…',
     working: 'עובד…',
     approve: 'מחכה שתאשר פעולה',
+    approveWhat: w => `לאשר: ${w}`,
     asked: 'שאל אותך שאלה',
     errors: n => `${n} שגיאות ברצף מכלים`,
     turnError: 'התור הסתיים בשגיאה',
@@ -336,8 +354,18 @@ const nonEmpty = (t: string) =>
     .split('\n')
     .map(l => l.trim())
     .filter(l => l.length > 0)
-const firstLine = (t: string) => (nonEmpty(t)[0] ?? '').slice(0, 140)
-const lastLine = (t: string) => (nonEmpty(t).pop() ?? '').slice(0, 140)
+// A line as a person reads it: no markdown marks, no tags.
+const plain = (t: string) =>
+  t
+    .replace(/<([a-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/(\*\*|__|`)/g, '')
+    .replace(/^\s*(#{1,6}|>|[-*+])\s+/gm, '')
+const firstLine = (t: string) => (nonEmpty(plain(t))[0] ?? '').slice(0, 140)
+const lastLine = (t: string) => (nonEmpty(plain(t)).pop() ?? '').slice(0, 140)
+// The question a turn ended on, whole: the card shows what waits.
+const question = (t: string) => (nonEmpty(plain(t)).pop() ?? '').slice(0, 400)
 const isLoose = (folder: string) => folder.includes(LOOSE_MARK)
 const fileKey = (p: string) => p.replace(/[^a-zA-Z0-9]+/g, '-').slice(-90)
 
@@ -386,12 +414,6 @@ const duration = (S: typeof EN, ms: number) => {
   if (m < 60) return S.minutes(m)
   return S.hours(Math.floor(m / 60), m % 60)
 }
-const ago = (S: typeof EN, ms: number) => {
-  const s = Math.max(0, Math.floor(ms / 1000))
-  if (s < 60) return S.secondsAgo(s)
-  return S.ago(duration(S, ms))
-}
-
 const describeTool = (S: typeof EN, tool: string, input: Record<string, unknown>) => {
   const file = typeof input.file_path === 'string' ? base(input.file_path) : ''
   const cmd = typeof input.command === 'string' ? input.command : ''
@@ -484,10 +506,17 @@ let me: Card | null = null
 let dir = ''
 let cfg: Config = DEFAULT_CONFIG
 let errorsInRow = 0
+// What the turn asked the person, and the tool call that may need approval.
+let asked = ''
+let asking = ''
+let lastCall = ''
+let lastCommand = ''
 let routingText = ''
 let projects: Projects = NO_PROJECTS
 let allowUntil = 0
 let polling = false
+let rows: AppRow[] = []
+let rowsAt = -TITLES_MS
 const seen = new Map<string, Status>()
 
 async function paths($: Dollar) {
@@ -684,6 +713,17 @@ async function save($: Dollar) {
   await $.fs.write(`${sessions}/${me.id}.json`, JSON.stringify(me))
 }
 
+// This conversation's card from before a reload, which keeps its place.
+async function readOwn($: Dollar, id: string): Promise<Card | null> {
+  const { sessions } = await paths($)
+  try {
+    const old = JSON.parse(await $.fs.read(`${sessions}/${id}.json`)) as Card
+    return typeof old.startedAt === 'number' && typeof old.title === 'string' ? old : null
+  } catch {
+    return null
+  }
+}
+
 async function setStatus($: Dollar, status: Status, activity: string) {
   if (!me) return
   const now = await $.clock.now()
@@ -722,6 +762,102 @@ async function sendTo($: Dollar, id: string, text: string): Promise<string> {
   }
 }
 
+// ---------- opening a conversation in the desktop app ----------
+
+type AppRow = { sessionId?: unknown; cwd?: unknown; link?: unknown; title?: unknown }
+
+// The app's own list of sessions, newest first; null where the host keeps it
+// from mods (a terminal session, an older app) or the answer is not a list.
+// A card is at most two hours old, so its conversation is near the top: a
+// longer list comes back as a note that it was too long, not as the list.
+async function appRows($: Dollar): Promise<AppRow[] | null> {
+  try {
+    const r = await $.mcp.call('ccd_session_mgmt', 'list_sessions', { limit: APP_LIST })
+    if (r.isError) return null
+    const rows: unknown = JSON.parse(r.content.map(b => (b.type === 'text' ? (b.text ?? '') : '')).join(''))
+    return Array.isArray(rows) ? (rows as AppRow[]) : null
+  } catch {
+    return null
+  }
+}
+
+// The link that opens the card's conversation in the app, or '' when the
+// card cannot be tied to one conversation there.
+async function findLink($: Dollar, card: Card): Promise<string> {
+  const appId = typeof card.appId === 'string' && APP_ID.test(card.appId) ? card.appId : ''
+  const rows = await appRows($)
+  if (rows) {
+    // A card written before 0.4 has no app id: its folder names it if no
+    // other conversation runs there.
+    const sameFolder = rows.filter(r => r.cwd === card.folder)
+    const row = appId !== '' ? rows.find(r => r.sessionId === appId) : sameFolder.length === 1 ? sameFolder[0] : undefined
+    if (row) {
+      // No link on a listed row: the organization turned app links off.
+      return typeof row.link === 'string' && APP_LINK.test(row.link) ? row.link : ''
+    }
+  }
+  return appId !== '' ? appLink(appId) : ''
+}
+
+// The app's list leaves out the conversation that asks, so each one names its
+// own card: a board in any other conversation reads the name from there.
+async function nameSelf($: Dollar) {
+  if (!me) return
+  try {
+    const r = await $.mcp.call('ccd_session_mgmt', 'get_session', { session_id: 'self' })
+    if (r.isError) return
+    const row = JSON.parse(r.content.map(b => (b.type === 'text' ? (b.text ?? '') : '')).join('')) as AppRow
+    if (typeof row.title === 'string' && row.title.trim() !== '') me.title = cleanTitle(row.title)
+  } catch {
+    // no app around this session: the first message stays its name
+  }
+}
+
+const cleanTitle = (t: string) => t.replace(/\s+/g, ' ').trim().slice(0, 80)
+
+// Names each card as the app's sidebar does. Asked again every TITLES_MS, so a
+// rename shows up; a card the app does not list keeps its first message.
+async function nameCards($: Dollar, list: Card[], now: number) {
+  if (now - rowsAt >= TITLES_MS) {
+    rowsAt = now
+    rows = (await appRows($)) ?? rows
+  }
+  for (const card of list) {
+    const sameFolder = rows.filter(r => r.cwd === card.folder)
+    const row = card.appId
+      ? rows.find(r => r.sessionId === card.appId)
+      : sameFolder.length === 1 && list.filter(c => c.folder === card.folder).length === 1
+        ? sameFolder[0]
+        : undefined
+    if (row && typeof row.title === 'string' && row.title.trim() !== '')
+      card.title = cleanTitle(row.title)
+  }
+}
+
+// Hands the link to the operating system, which gives it to the app.
+async function launch($: Dollar, link: string): Promise<boolean> {
+  try {
+    const { platform } = await $.session.info()
+    const argv =
+      platform === 'macos'
+        ? ['open', link]
+        : platform === 'windows'
+          ? ['rundll32', 'url.dll,FileProtocolHandler', link]
+          : ['xdg-open', link]
+    return (await $.process.run(argv, { timeoutMs: 10_000 })).exitCode === 0
+  } catch {
+    return false
+  }
+}
+
+// A press on a card: the app switches to that conversation. Where no link
+// can be made or opened, Claude is asked to show it instead.
+async function openSession($: Dollar, card: Card) {
+  const link = await findLink($, card)
+  if (link !== '' && (await launch($, link))) return
+  void $.prompt.submit({ text: openPrompt(card) })
+}
+
 async function sendAndToast($: Dollar, id: string, text: string) {
   $.ui.toast(await sendTo($, id, text), { timeoutMs: 6000 })
 }
@@ -747,11 +883,15 @@ async function loadCards($: Dollar): Promise<Card[]> {
         continue
       }
       if (age > IDLE_AFTER_MS) card.status = 'idle'
+      // A conversation still on older code writes its lines as it got them.
+      card.title = plain(String(card.title ?? '')).replace(/\s+/g, ' ').trim()
+      card.activity = plain(String(card.activity ?? '')).replace(/\s+/g, ' ').trim()
       list.push(card)
     } catch {
       // half-written: next poll
     }
   }
+  await nameCards($, list, now)
   return list
 }
 
@@ -762,7 +902,7 @@ async function poll($: Dollar) {
   for (const card of list) {
     const before = seen.get(card.id)
     if (before !== undefined && before !== card.status) {
-      const who = card.title ? `${card.project} · ${card.title}` : card.project
+      const who = card.title || card.project
       if (card.status === 'approval' || card.status === 'reply') {
         const line = `${who}: ${S.labels[card.status]}`
         $.ui.toast(`${ICONS[card.status]} ${line}`, { timeoutMs: 8000 })
@@ -774,11 +914,9 @@ async function poll($: Dollar) {
     seen.set(card.id, card.status)
   }
 
-  list.sort(
-    (a, b) =>
-      ORDER.indexOf(a.status) - ORDER.indexOf(b.status) ||
-      (a.waitingSince || a.updatedAt) - (b.waitingSince || b.updatedAt),
-  )
+  // Oldest first, whatever the status: a card keeps its place for as long as
+  // its conversation runs, and a new one joins at the end.
+  list.sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1))
   await update($, cards, () => list)
 }
 
@@ -813,6 +951,7 @@ async function refreshFolder($: Dollar) {
   routingText = (await $.session.turns().catch(() => 1)) > 0 && !isLoose(root) ? '' : routingFor(root)
   me.branch = me.repo === '' ? '' : await readBranch($, root)
   me.stage = await findStage($, me.folder)
+  await nameSelf($)
 }
 
 // ---------- hooks ----------
@@ -827,23 +966,27 @@ export const register: Register = on => {
     await readProjects($)
     routingText = routingFor(root)
     const repo = await readRepo($)
+    const id = await $.session.id()
+    const old = await readOwn($, id)
     me = {
-      id: await $.session.id(),
+      id,
       project: base(root),
       folder: root,
-      title: '',
+      title: old?.title ?? '',
       status: 'done',
       activity: (await $.session.turns()) > 0 ? S.a.ready : S.a.firstWait,
       waitingSince: 0,
-      startedAt: now,
+      startedAt: old?.startedAt ?? now,
       updatedAt: now,
       costUsd: 0,
       contextPercent: 0,
       stage: await findStage($, root),
       repo,
       branch: repo === '' ? '' : await readBranch($, root),
+      appId: (await $.env.get('CLAUDE_CODE_HOST_SESSION_ID').catch(() => undefined)) ?? '',
     }
     await refreshUsage($)
+    await nameSelf($)
     await save($)
 
     await $.command.register({
@@ -884,6 +1027,7 @@ export const register: Register = on => {
       me.title = firstLine(e.text).slice(0, 60)
     }
     errorsInRow = 0
+    asked = ''
     await setStatus($, 'working', words(cfg.lang).a.thinking)
     return next(e)
   })
@@ -898,13 +1042,18 @@ export const register: Register = on => {
       }
     }
     if (me && e.agentId === undefined) {
-      await setStatus(
-        $,
-        'working',
-        describeTool(S, e.tool, e as unknown as Record<string, unknown>),
-      )
+      const input = e as unknown as Record<string, unknown>
+      lastCall = describeTool(S, e.tool, input)
+      lastCommand = e.tool === 'Bash' && typeof input.command === 'string' ? input.command : ''
+      // The question a dialog puts to the person, and the one the turn ends on.
+      const first = Array.isArray(input.questions) ? (input.questions[0] as { question?: unknown } | undefined) : undefined
+      asking = e.tool === 'AskUserQuestion' && typeof first?.question === 'string' ? question(first.question) : ''
+      if (e.tool.endsWith('__wrap_up') && typeof input.ask === 'string' && input.ask.trim() !== '')
+        asked = question(input.ask)
+      await setStatus($, 'working', lastCall)
     }
     const r = await next(e)
+    asking = ''
     if (me && 'isError' in r && r.isError === true) {
       errorsInRow += 1
       if (errorsInRow >= 3) await setStatus($, 'stuck', S.a.errors(errorsInRow))
@@ -919,9 +1068,17 @@ export const register: Register = on => {
     if (me) {
       if (e.status === 'waiting') {
         if (e.waitingFor === 'permission prompt' || e.waitingFor === 'sandbox request') {
-          await setStatus($, 'approval', S.a.approve)
+          // A command is shown with its keys and tokens masked.
+          const command =
+            lastCommand === ''
+              ? ''
+              : await $.session
+                  .redact(lastCommand.replace(/\s+/g, ' ').trim().slice(0, 160))
+                  .catch(() => '')
+          const what = command || lastCall
+          await setStatus($, 'approval', what ? S.a.approveWhat(what) : S.a.approve)
         } else {
-          await setStatus($, 'reply', S.a.asked)
+          await setStatus($, 'reply', asking || S.a.asked)
         }
       } else if (e.status === 'busy' && me.status !== 'working' && me.status !== 'stuck') {
         await setStatus($, 'working', S.a.working)
@@ -940,8 +1097,10 @@ export const register: Register = on => {
       await setStatus($, 'stuck', S.a.turnError)
     } else if (e.reason === 'aborted') {
       await setStatus($, 'reply', S.a.aborted)
-    } else if (/[?؟]\s*$/.test(lastLine(text))) {
-      await setStatus($, 'reply', lastLine(text))
+    } else if (asked !== '') {
+      await setStatus($, 'reply', asked)
+    } else if (/[?؟]\s*$/.test(question(text))) {
+      await setStatus($, 'reply', question(text))
     } else {
       await setStatus($, 'done', firstLine(text) || S.a.turnDone)
     }
@@ -1022,13 +1181,15 @@ export const register: Register = on => {
     const edge = isRtl ? ('flex-end' as const) : ('flex-start' as const)
     const dirOf = isRtl ? ('rtl' as const) : ('ltr' as const)
     const mineId = me?.id ?? ''
+    const writingId = await read($, writing)
+    const selectedId = await read($, selected)
+    const isNarrow = e.props.bodyColumns < NARROW
     const money = (usd: number) => `${c.symbol}${(usd * c.rate).toFixed(2)}`
 
     const today = new Date(now).toDateString()
     const todayCost = list
       .filter(card => new Date(card.updatedAt).toDateString() === today)
       .reduce((n, card) => n + card.costUsd, 0)
-    const count = (s: Status[]) => list.filter(card => s.includes(card.status)).length
     const activeIn = (card: Card) =>
       list.filter(
         other =>
@@ -1076,59 +1237,189 @@ export const register: Register = on => {
         </Box>
       ) : null
 
-    const stat = (label: string, value: string, color: string) => (
-      <Box key={label} flexDirection="column" alignItems={edge} paddingX={1}>
-        <Text color={color} size="title" weight="bold" tabular>
-          {value}
-        </Text>
-        <Text dimColor size="caption" dir={dirOf}>
-          {label}
-        </Text>
-      </Box>
-    )
-
     const header = (
       <Box
         key="header"
-        flexDirection="column"
-        padding={1}
+        flexDirection={row}
+        justifyContent="space-between"
+        alignItems="center"
         gap={1}
+        padding={1}
         backgroundColor="#0b1218"
         borderStyle="round"
         borderColor="#2dd4bf"
       >
-        <Box flexDirection={row} justifyContent="space-between" alignItems="center">
+        <Box flexDirection="column" alignItems={edge}>
           <Text size="heading" weight="bold" color="#2dd4bf" dir={dirOf}>
             🗼 {S.title}
           </Text>
-          <Button
-            key="organize"
-            label={`🗂 ${S.organize}`}
-            variant="secondary"
-            onPress={async () => {
-              const answer = await organize($)
-              if (answer !== '') $.ui.toast(answer, { timeoutMs: 6000 })
-            }}
-          />
+          <Text dimColor size="caption" dir={dirOf} tabular>
+            💰 {S.costToday(money(todayCost))}
+          </Text>
         </Box>
-        <Box flexDirection={row} justifyContent="space-between" flexWrap="wrap">
-          {stat(S.statSessions, String(list.length), '#e5e7eb')}
-          {stat(S.statWorking, String(count(['working'])), COLORS.working)}
-          {stat(S.statWaiting, String(count(['approval', 'reply'])), COLORS.approval)}
-          {stat(S.statCost, money(todayCost), '#e5e7eb')}
-        </Box>
+        <Button
+          key="organize"
+          label={`🗂 ${S.organize}`}
+          variant="secondary"
+          onPress={async () => {
+            const answer = await organize($)
+            if (answer !== '') $.ui.toast(answer, { timeoutMs: 6000 })
+          }}
+        />
       </Box>
     )
 
-    const cardView = (card: Card) => {
+    const nameOf = (card: Card) => card.title || (isLoose(card.folder) ? S.noFolder : card.project)
+    const needsYou = (card: Card) => card.status === 'approval' || card.status === 'reply'
+
+    // Three columns by what a conversation needs; inside one, the order they
+    // started in, so a card never moves while you read.
+    const waitingCards = list.filter(card => needsYou(card) || card.status === 'stuck')
+    const groups = [
+      { key: 'waiting', label: S.colWaiting, color: COLORS.approval, cards: waitingCards },
+      {
+        key: 'working',
+        label: S.colWorking,
+        color: COLORS.working,
+        cards: list.filter(card => card.status === 'working'),
+      },
+      {
+        key: 'done',
+        label: S.colDone,
+        color: COLORS.done,
+        cards: list.filter(card => card.status === 'done' || card.status === 'idle'),
+      },
+    ]
+    // The card shown large: the one picked, else the first that waits for you.
+    const picked = list.find(card => card.id === selectedId) ?? waitingCards[0]
+
+    // A small square: the name the app shows for the conversation and, where
+    // it waits for you, what it waits for. A press shows it large below.
+    const tile = (card: Card) => {
+      const isPicked = picked?.id === card.id
+      return (
+        <Button
+          key={`tile-${card.id}`}
+          plain
+          label={nameOf(card)}
+          onPress={() => update($, selected, () => card.id)}
+        >
+          <Box
+            flexDirection="column"
+            alignItems={edge}
+            width="100%"
+            padding={1}
+            backgroundColor={isPicked ? '#1e2c38' : '#111a21'}
+            borderStyle="round"
+            borderColor={isPicked ? '#e5e7eb' : COLORS[card.status]}
+          >
+            <Text weight="semibold" size="footnote" dir={dirOf} maxLines={2}>
+              {nameOf(card)}
+            </Text>
+            {needsYou(card) && card.activity !== '' && (
+              <Text dimColor size="caption" dir={dirOf} maxLines={2}>
+                {card.activity}
+              </Text>
+            )}
+          </Box>
+        </Button>
+      )
+    }
+
+    const board = (
+      <Box
+        key="board"
+        flexDirection={isNarrow ? 'column' : row}
+        alignItems={isNarrow ? 'stretch' : 'flex-start'}
+        gap={1}
+      >
+        {groups
+          .filter(group => !isNarrow || group.cards.length > 0)
+          .map(group => (
+            <Box
+              key={group.key}
+              flexDirection="column"
+              alignItems="stretch"
+              gap={1}
+              flexGrow={1}
+              width={isNarrow ? '100%' : '30%'}
+              minWidth={0}
+            >
+              <Box flexDirection={row} gap={1} alignItems="center">
+                <Text weight="bold" size="footnote" color={group.color} dir={dirOf}>
+                  {group.label}
+                </Text>
+                <Text dimColor size="footnote" tabular>
+                  {String(group.cards.length)}
+                </Text>
+              </Box>
+              {group.cards.map(tile)}
+            </Box>
+          ))}
+      </Box>
+    )
+
+    // The picked conversation, large: its name, what it waits for or does,
+    // one line of figures, and every button it has.
+    const detail = (card: Card) => {
       const color = COLORS[card.status]
-      const isWaiting = card.status === 'approval' || card.status === 'reply'
+      const isWaiting = needsYou(card)
       const pulse = isWaiting || card.status === 'stuck'
       const sharing = isLoose(card.folder) || card.status === 'idle' ? 0 : activeIn(card)
       const isFull = card.contextPercent >= CONTEXT_WARN
+      const place = isLoose(card.folder) ? S.noFolder : card.project
+      const isOther = card.id !== mineId
+      const heading = (
+        <Box flexDirection={row} gap={1} alignItems="center">
+          {Svg ? (
+            <Svg source={dotSvg(color, pulse)} alt={S.labels[card.status]} width={14} height={14} />
+          ) : (
+            <Text color={color}>●</Text>
+          )}
+          <Text weight="bold" size="body" dir={dirOf} maxLines={2}>
+            {nameOf(card)}
+          </Text>
+        </Box>
+      )
+      const actions = [
+        // Waiting for a reply: "Continue" is the one to press, so it leads.
+        isOther && card.status === 'reply' && (
+          <Button
+            key={`go-${card.id}`}
+            label={S.go}
+            variant="primary"
+            onPress={() => void sendAndToast($, card.id, S.goText)}
+          />
+        ),
+        isOther && (
+          <Button
+            key={`open-${card.id}`}
+            label={card.status === 'approval' ? S.takeMe : S.open}
+            variant={card.status === 'approval' ? 'primary' : 'secondary'}
+            onPress={() => openSession($, card)}
+          />
+        ),
+        isOther && (
+          <Button
+            key={`write-${card.id}`}
+            label={writingId === card.id ? S.closeWrite : S.write}
+            variant="secondary"
+            onPress={() => update($, writing, id => (id === card.id ? '' : card.id))}
+          />
+        ),
+        // A plan file lives in a project folder: no offer where there is none.
+        !card.stage && !isLoose(card.folder) && (
+          <Button
+            key={`plan-${card.id}`}
+            label={S.createPlan}
+            variant="secondary"
+            onPress={() => void sendAndToast($, card.id, PLAN_REQUEST)}
+          />
+        ),
+      ].filter(Boolean)
       return (
         <Box
-          key={card.id}
+          key="detail"
           flexDirection="column"
           gap={1}
           padding={1}
@@ -1136,37 +1427,39 @@ export const register: Register = on => {
           borderStyle="round"
           borderColor={color}
         >
-          <Box flexDirection={row} gap={1} alignItems="center">
-            {Svg ? (
-              <Svg source={dotSvg(color, pulse)} alt={S.labels[card.status]} width={14} height={14} />
-            ) : (
-              <Text color={color}>●</Text>
-            )}
-            <Text weight="bold" size="body" dir={dirOf} wrap="truncate-end">
-              {card.project}
-            </Text>
-            {card.title !== '' && (
-              <Text dimColor size="footnote" dir={dirOf} wrap="truncate-end">
-                · {card.title}
-              </Text>
-            )}
-          </Box>
+          {isOther ? (
+            <Button
+              key={`row-${card.id}`}
+              plain
+              label={S.openRow(nameOf(card))}
+              onPress={() => openSession($, card)}
+            >
+              {heading}
+            </Button>
+          ) : (
+            heading
+          )}
 
           <Box flexDirection="column" alignItems={edge}>
-            <Text color={color} weight="semibold" dir={dirOf}>
+            <Text color={color} weight="semibold" size="footnote" dir={dirOf}>
               {ICONS[card.status]} {S.labels[card.status]}
               {isWaiting && card.waitingSince > 0
                 ? ` · ${S.waitingFor(duration(S, now - card.waitingSince))}`
                 : ''}
             </Text>
-            {card.activity !== '' && (
+            {/* What waits for you is shown whole; anything else in two lines. */}
+            {isWaiting ? (
+              <Text dir={dirOf} maxLines={8}>
+                {card.activity || '…'}
+              </Text>
+            ) : (
               <Text dimColor dir={dirOf} maxLines={2}>
-                {card.activity}
+                {card.activity || '…'}
               </Text>
             )}
           </Box>
 
-          {card.stage ? (
+          {card.stage && (
             <Box flexDirection={row} gap={1} alignItems="center">
               {Svg ? (
                 <Svg
@@ -1192,40 +1485,12 @@ export const register: Register = on => {
                 </Text>
               </Box>
             </Box>
-          ) : (
-            <Box flexDirection={row} gap={1} alignItems="center">
-              <Text dimColor size="footnote" dir={dirOf}>
-                {S.noPlan}
-              </Text>
-              <Button
-                key={`plan-${card.id}`}
-                label={S.createPlan}
-                variant="secondary"
-                onPress={() => void sendAndToast($, card.id, PLAN_REQUEST)}
-              />
-            </Box>
           )}
 
-          <Box flexDirection={row} justifyContent="space-between" flexWrap="wrap">
-            <Text size="footnote" dir={dirOf} tabular>
-              💰 {money(card.costUsd)}{' '}
-              <Text dimColor size="caption">
-                {S.apiValue}
-              </Text>
-            </Text>
-            {isFull ? (
-              <Text size="footnote" dir={dirOf} tabular color="#fbbf24">
-                🧠 {S.context(card.contextPercent)}
-              </Text>
-            ) : (
-              <Text size="footnote" dir={dirOf} tabular>
-                🧠 {S.context(card.contextPercent)}
-              </Text>
-            )}
-            <Text dimColor size="footnote" dir={dirOf}>
-              ⏱ {S.running(duration(S, now - card.startedAt), ago(S, now - card.updatedAt))}
-            </Text>
-          </Box>
+          <Text dimColor size="footnote" dir={dirOf} tabular>
+            📁 {place} · 💰 {money(card.costUsd)} · 🧠 {S.context(card.contextPercent)} · ⏱{' '}
+            {duration(S, now - card.startedAt)}
+          </Text>
 
           {isFull && (
             <Text color="#fbbf24" size="footnote" dir={dirOf}>
@@ -1238,30 +1503,23 @@ export const register: Register = on => {
             </Text>
           )}
 
-          {card.status === 'reply' && (
-            <Box flexDirection="column" gap={1}>
-              <Button
-                key={`go-${card.id}`}
-                label={S.go}
-                variant="primary"
-                onPress={() => void sendAndToast($, card.id, S.goText)}
-              />
-              <Input
-                key={`msg-${card.id}`}
-                placeholder={S.msgPlaceholder}
-                submitLabel={S.send}
-                onSubmit={value => {
-                  if (value.trim() !== '') void sendAndToast($, card.id, value.trim())
-                }}
-              />
+          {/* Every button of the card, in one row: the one to press first, then
+              the rest in a fixed order. */}
+          {actions.length > 0 && (
+            <Box flexDirection={row} gap={1} flexWrap="wrap" alignItems="center">
+              {actions}
             </Box>
           )}
-          {card.id !== mineId && (
-            <Button
-              key={`open-${card.id}`}
-              label={card.status === 'approval' ? S.takeMe : S.open}
-              variant={card.status === 'approval' ? 'primary' : 'secondary'}
-              onPress={() => void $.prompt.submit({ text: openPrompt(card) })}
+          {isOther && writingId === card.id && (
+            <Input
+              key={`msg-${card.id}`}
+              placeholder={S.msgPlaceholder}
+              submitLabel={S.send}
+              onSubmit={async value => {
+                if (value.trim() === '') return
+                await update($, writing, () => '')
+                await sendAndToast($, card.id, value.trim())
+              }}
             />
           )}
         </Box>
@@ -1277,8 +1535,16 @@ export const register: Register = on => {
             {S.empty}
           </Text>
         ) : (
-          list.map(cardView)
+          board
         )}
+        {list.length > 0 &&
+          (picked ? (
+            detail(picked)
+          ) : (
+            <Text key="pick" dimColor size="footnote" dir={dirOf}>
+              {S.pick}
+            </Text>
+          ))}
       </Box>
     )
   })

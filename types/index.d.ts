@@ -17,10 +17,12 @@ export type Card = {
   stage: Stage | null
   repo?: string
   branch?: string
+  /** The desktop app's id for the conversation ("local_…"); '' outside the app. */
+  appId?: string
 }
 
 declare module 'claude-code' {
   interface PluginState {
-    'control-tower': { cards: Shaped<Card[]> }
+    'control-tower': { cards: Shaped<Card[]>; writing: Shaped<string>; selected: Shaped<string> }
   }
 }

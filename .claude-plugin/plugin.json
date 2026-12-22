@@ -1,6 +1,6 @@
 {
   "name": "control-tower",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "description": "Control Tower: a side panel showing every Claude Code conversation on this computer, with project-folder setup and routing, and a build guard for shared repositories",
   "types": "./types/index.d.ts",
   "author": {
